@@ -6,10 +6,11 @@ from aiogram.fsm.state import State, StatesGroup
 from aiogram.utils.keyboard import InlineKeyboardBuilder, ReplyKeyboardBuilder
 from aiogram.utils.media_group import MediaGroupBuilder
 from aiogram.enums import ParseMode
+import re
 
 # Настройки
-BOT_TOKEN = "7891975975:AAGFw5rTYmJO5ec8Z6tlj6N8RREBOj5r--0"
-ADMIN_IDS = [184374602, 308683764]
+BOT_TOKEN = ""
+ADMIN_IDS = []
 
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
@@ -21,6 +22,7 @@ class Form(StatesGroup):
     marketplaces = State()
     quantity = State()
     get_contacts = State()
+    phone = State()
     waiting_for_category_details = State()
     
 
@@ -232,33 +234,59 @@ async def to_quantity(callback: types.CallbackQuery, state: FSMContext):
     await callback.answer()
     await callback.message.edit_reply_markup(reply_markup=None)
 
-# Обработка количества
+
 @dp.callback_query(F.data.startswith("quantity_"))
 async def process_quantity(callback: types.CallbackQuery, state: FSMContext):
     quantity = callback.data.split("_", 1)[1]
     await state.update_data(quantity=quantity)
-    await state.set_state(Form.get_contacts)
+    await state.set_state(Form.phone)
+    
+    # Убираем Reply клавиатуру если была
+    remove_keyboard = types.ReplyKeyboardRemove()
+    
     await callback.message.answer(
-        "📞Чтобы мы могли предложить подходящее решение, оставьте, пожалуйста, ваши контакты:\n"
-        "1. Ваше имя\n"
-        "2. Номер телефона\n\n"
-        "<i>Пример:</i>\n"
-        "<i>Иван Петров</i>\n"
-        "<i>+79161234567</i>",
-        parse_mode=ParseMode.HTML
+        "📞 Введите ваш номер телефона для связи в формате:\n"
+        "+7XXXYYYYYYY или 8XXXYYYYYYY\n\n"
+        "Пример: +79161234567 или 89161234567",
+        reply_markup=remove_keyboard
     )
     await callback.answer()
     await callback.message.edit_reply_markup(reply_markup=None)
 
-# Обработка контактов
-@dp.message(Form.get_contacts)
-async def process_contacts(message: types.Message, state: FSMContext):
-    contacts = message.text
-    await state.update_data(contacts=contacts)
+def validate_phone(phone: str) -> str:
+    """Проверяет и нормализует номер телефона"""
+    phone = ''.join(filter(str.isdigit, phone))  # Оставляем только цифры
     
+    if len(phone) == 11 and phone.startswith('8'):
+        return '+7' + phone[1:]
+    elif len(phone) == 11 and phone.startswith('7'):
+        return '+' + phone
+    elif len(phone) == 10:
+        return '+7' + phone
+    elif len(phone) == 12 and phone.startswith('+7'):
+        return phone
+    
+    raise ValueError("Неверный формат номера")
+
+@dp.message(Form.phone)
+async def process_phone_input(message: types.Message, state: FSMContext):
+    try:
+        phone = validate_phone(message.text)
+    except ValueError as e:
+        await message.answer(
+            "❌ Неверный формат номера. Пожалуйста, введите номер в формате:\n"
+            "+7XXXYYYYYYY или 8XXXYYYYYYY\n\n"
+            "Пример: +79161234567 или 89161234567"
+        )
+        return
+    
+    await state.update_data(phone=phone)
+    
+    # Получаем все данные из state
     data = await state.get_data()
     user = message.from_user
     
+    # Формируем сообщение для админов
     admin_text = (
         "📝 <b>НОВАЯ АНКЕТА ОТ КЛИЕНТА</b>\n\n"
         f"<b>👤 Пользователь:</b> @{user.username} | {user.full_name}\n"
@@ -267,19 +295,17 @@ async def process_contacts(message: types.Message, state: FSMContext):
         f"<b>🔧 Услуги:</b> {', '.join(data.get('services', []))}\n"
         f"<b>🛒 Маркетплейсы:</b> {', '.join(data.get('marketplaces', []))}\n"
         f"<b>🔢 Количество товара:</b> {data.get('quantity', 'N/A')}\n"
-        f"<b>📞 Контакты:</b>\n{data.get('contacts', 'N/A')}"
+        f"<b>📞 Телефон:</b> {phone}"
     )
     
+    # Отправляем админам
     for admin_id in ADMIN_IDS:
         try:
-            await bot.send_message(
-                chat_id=admin_id,
-                text=admin_text,
-                parse_mode=ParseMode.HTML
-            )
+            await bot.send_message(admin_id, admin_text, parse_mode=ParseMode.HTML)
         except Exception as e:
-            logging.error(f"Ошибка отправки сообщения администратору {admin_id}: {e}")
+            logging.error(f"Ошибка отправки админу {admin_id}: {e}")
     
+    # Отправляем подтверждение пользователю
     builder = InlineKeyboardBuilder()
     builder.add(types.InlineKeyboardButton(
         text="🔄 Заполнить заново",
@@ -294,7 +320,7 @@ async def process_contacts(message: types.Message, state: FSMContext):
 
 # Запуск бота
 async def main():
-    logging.basicConfig(level=logging.INFO)
+    # logging.basicConfig(level=logging.INFO)
     await dp.start_polling(bot)
 
 if __name__ == "__main__":
